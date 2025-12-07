@@ -1,0 +1,8 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Custom Map Pattern for the Satellite View */
+.bg-map-pattern {
+  background-image: url('[https://www.transparenttextures.com/patterns/graphy.png](https://www.transparenttextures.com/patterns/graphy.png)');
+}
