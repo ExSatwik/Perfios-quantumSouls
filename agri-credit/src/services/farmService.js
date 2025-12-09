@@ -1,42 +1,11 @@
-import { supabase } from '../supabaseClient'; // <--- THIS WAS MISSING
+import { supabase } from '../supabaseClient';
 
-// 1. GENERATE MOCK DATA (For fallback/simulation)
+// 1. GENERATE MOCK DATA (Keep this for fallback if needed)
 export const generateFarmData = (id) => {
-  const baseHealth = 0.6 + Math.random() * 0.3;
-  const risk = Math.random() > 0.7 ? 'High' : (Math.random() > 0.4 ? 'Medium' : 'Low');
-  
-  return {
-    id,
-    owner: `Farmer ${id}`,
-    location: `District ${String.fromCharCode(65 + (id % 5))}, Village ${id}`,
-    size: 2 + Math.floor(Math.random() * 10),
-    crop: ['Wheat', 'Rice', 'Cotton', 'Sugarcane'][Math.floor(Math.random() * 4)],
-    sowingDate: '2024-11-15',
-    soilType: ['Alluvial', 'Black', 'Red', 'Laterite'][Math.floor(Math.random() * 4)],
-    metrics: {
-      ndvi: baseHealth.toFixed(2), 
-      ndwi: (Math.random() * 0.5 - 0.1).toFixed(2), 
-      lst: (25 + Math.random() * 10).toFixed(1),
-      soilMoisture: (30 + Math.random() * 40).toFixed(0) + '%',
-      rainfallDeficit: Math.floor(Math.random() * 20) - 5 + '%',
-    },
-    financials: {
-      estimatedYield: (20 + Math.random() * 10).toFixed(1) + ' quintals/acre',
-      marketValue: '₹' + (40000 + Math.random() * 20000).toLocaleString(),
-      creditScore: Math.floor(600 + Math.random() * 250),
-      suggestedLoan: '₹' + (50000 + Math.floor(Math.random() * 100000)).toLocaleString(),
-      suggestedInterest: (8 + Math.random() * 6).toFixed(1) + '%',
-      riskLevel: risk
-    },
-    fertility: {
-      currentStatus: 'Optimal',
-      declinePrediction: Math.floor(3 + Math.random() * 5) + ' years',
-      recommendation: 'Rotate with legumes next season'
-    }
-  };
+  // ... (You can leave your existing generateFarmData code here) ...
 };
 
-// 2. FETCH REAL FARMS FROM DB
+// 2. FETCH REAL FARMS FROM DB (CORRECTED)
 export const fetchFarms = async () => {
   const { data, error } = await supabase
     .from('farms')
@@ -48,26 +17,60 @@ export const fetchFarms = async () => {
     return [];
   }
 
-  return data.map(farm => ({
-    id: farm.id,
-    owner: farm.owner_name || 'Unknown',
-    location: farm.location_name,
-    size: farm.total_acres,
-    crop: farm.crop_type,
-    metrics: {
-      ndvi: farm.ai_metrics?.ndvi || '0.00',
-      soilMoisture: farm.ai_metrics?.soilMoisture || '0%',
-      lst: "30.5",
-      rainfallDeficit: "-5%"
-    },
-    financials: {
-      riskLevel: farm.ai_metrics?.riskLevel || 'Medium',
-      creditScore: farm.ai_metrics?.creditScore || 650,
-      suggestedLoan: "₹" + ((farm.total_acres || 0) * 25000).toLocaleString()
-    },
-    fertility: {
-      recommendation: "Rotate crops for better nitrogen",
-      declinePrediction: "5 years"
-    }
-  }));
+  return data.map(farm => {
+    // FIX: Look at 'analysis_result' first, which is where Python saves data
+    const aiData = farm.analysis_result || farm.ai_metrics || {};
+    
+    // Check if we actually have metrics
+    const hasData = aiData.metrics && (aiData.metrics.ndvi !== undefined);
+
+    return {
+      id: farm.id,
+      owner: farm.owner_name || 'Unknown',
+      location: farm.location_name,
+      // Use area from AI if available, else DB total_acres
+      size: (hasData && aiData.metrics.area_ha) ? aiData.metrics.area_ha.toFixed(2) : (farm.total_acres || 0),
+      crop: farm.crop_type,
+      
+      status: hasData ? 'analyzed' : 'pending',
+
+      metrics: {
+        // FIX: Read NDVI from the correct JSON path
+        ndvi: hasData ? aiData.metrics.ndvi.toFixed(2) : '0.00',
+        
+        // FIX: Read Rainfall from the correct JSON path
+        rainfall: hasData ? aiData.metrics.rainfall : '0', 
+        
+        // Default values for items not in your Python JSON yet
+        soilMoisture: hasData ? "Optimized" : "Pending",
+        lst: "30.5",
+        rainfallDeficit: "-5%"
+      },
+
+      financials: {
+        riskLevel: hasData ? determineRisk(aiData.financials?.rate_pct) : 'Medium',
+        creditScore: hasData ? (850 - (aiData.financials?.rate_pct * 10)) : 650,
+        
+        // FIX: Read 'loan_usd' directly from JSON instead of calculating (Acres * 25000)
+        suggestedLoan: hasData 
+          ? "₹" + Math.round(aiData.financials?.loan_usd || 0).toLocaleString() 
+          : "₹" + ((farm.total_acres || 0) * 25000).toLocaleString(),
+
+        suggestedInterest: hasData ? `${aiData.financials?.rate_pct}%` : '---'
+      },
+
+      fertility: {
+        recommendation: hasData ? aiData.agronomy?.recommendation : "Rotate crops for better nitrogen",
+        declinePrediction: "5 years"
+      }
+    };
+  });
+};
+
+// Helper to calculate risk based on the rate returned by Python
+const determineRisk = (rate) => {
+    if (!rate) return 'Medium';
+    if (rate > 14) return 'High';
+    if (rate > 10.5) return 'Medium';
+    return 'Low';
 };

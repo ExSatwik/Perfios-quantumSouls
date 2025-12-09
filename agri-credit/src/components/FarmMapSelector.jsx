@@ -1,12 +1,11 @@
 import React, { useState } from 'react';
-import { MapContainer, TileLayer, Marker, useMapEvents, Rectangle } from 'react-leaflet';
+import { MapContainer, TileLayer, Marker, Polygon, useMapEvents } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
-
-// --- 1. Fix for broken Marker Icons in React-Leaflet ---
 import L from 'leaflet';
 import icon from 'leaflet/dist/images/marker-icon.png';
 import iconShadow from 'leaflet/dist/images/marker-shadow.png';
 
+// Fix icons
 let DefaultIcon = L.icon({
     iconUrl: icon,
     shadowUrl: iconShadow,
@@ -15,72 +14,74 @@ let DefaultIcon = L.icon({
 });
 L.Marker.prototype.options.icon = DefaultIcon;
 
-// --- 2. Internal Component to Handle Clicks ---
-const LocationMarker = ({ onLocationSelected }) => {
-    const [position, setPosition] = useState(null);
-    const [bbox, setBbox] = useState(null);
-
-    const map = useMapEvents({
+const DrawingController = ({ points, setPoints, onComplete }) => {
+    useMapEvents({
         click(e) {
-            const { lat, lng } = e.latlng;
-            setPosition(e.latlng);
-            
-            // AUTOMATICALLY CREATE A BOX AROUND THE CLICK
-            // 0.002 degrees is roughly 5 acres (approx 200m x 200m)
-            const offset = 0.002; 
-            const bounds = [
-                [lat - offset, lng - offset], // Bottom Left
-                [lat + offset, lng + offset]  // Top Right
-            ];
-            
-            setBbox(bounds);
-
-            // Create GeoJSON Polygon to send to Python Backend
-            const geoJson = {
-                type: "Polygon",
-                coordinates: [[
-                    [lng - offset, lat - offset],
-                    [lng + offset, lat - offset],
-                    [lng + offset, lat + offset],
-                    [lng - offset, lat + offset],
-                    [lng - offset, lat - offset]
-                ]]
-            };
-            
-            onLocationSelected(geoJson);
+            const newPoints = [...points, [e.latlng.lat, e.latlng.lng]];
+            setPoints(newPoints);
+            onComplete(newPoints); // Send up to parent immediately
         },
     });
-
-    return position ? (
-        <>
-            <Marker position={position} />
-            {/* Draw a green box to show the selected area */}
-            {bbox && <Rectangle bounds={bbox} pathOptions={{ color: 'green', weight: 2, fillOpacity: 0.2 }} />}
-        </>
-    ) : null;
+    return null;
 };
 
-// --- 3. Main Component ---
 const FarmMapSelector = ({ onFarmDrawn }) => {
+  const [points, setPoints] = useState([]);
+
+  const handleReset = (e) => {
+    e.stopPropagation(); // Prevent map click
+    setPoints([]);
+    onFarmDrawn(null);
+  };
+
+  const handlePointsUpdate = (newPoints) => {
+    if (newPoints.length >= 3) {
+      // Close the loop for GeoJSON (First point = Last point)
+      const closedLoop = [...newPoints, newPoints[0]];
+      
+      // Convert to GeoJSON format: [ [ [lng, lat], [lng, lat] ... ] ]
+      // Note: GeoJSON uses [Longitude, Latitude] order!
+      const geoJsonCoords = closedLoop.map(p => [p[1], p[0]]); 
+      
+      const geoJson = {
+          type: "Polygon",
+          coordinates: [geoJsonCoords]
+      };
+      onFarmDrawn(geoJson);
+    }
+  };
+
   return (
     <div className="h-64 w-full rounded-lg overflow-hidden border-2 border-slate-300 relative z-0">
       <MapContainer center={[22.9734, 78.6569]} zoom={5} style={{ height: '100%', width: '100%' }}>
         <TileLayer
           attribution='&copy; OpenStreetMap'
-          url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-        />
-        {/* Satellite Layer for better visibility */}
-        <TileLayer
-            url="http://{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}"
-            subdomains={['mt0', 'mt1', 'mt2', 'mt3']}
-            opacity={0.6}
+          url="https://{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}"
+          subdomains={['mt0', 'mt1', 'mt2', 'mt3']}
         />
         
-        <LocationMarker onLocationSelected={onFarmDrawn} />
+        {/* Draw the Polygon as the user clicks */}
+        {points.length > 0 && (
+            <>
+                {points.map((p, idx) => <Marker key={idx} position={p} />)}
+                <Polygon positions={points} pathOptions={{ color: 'blue' }} />
+            </>
+        )}
+
+        <DrawingController points={points} setPoints={setPoints} onComplete={handlePointsUpdate} />
       </MapContainer>
       
-      <div className="absolute bottom-2 left-2 right-2 bg-white/90 p-2 rounded text-xs text-center shadow-md z-[1000] font-semibold text-slate-700">
-          👆 Click map to mark farm center (Auto-selects 5 acres)
+      {/* Controls */}
+      <div className="absolute bottom-2 left-2 right-2 flex justify-between z-[1000]">
+        <div className="bg-white/90 p-2 rounded text-xs font-semibold text-slate-700 shadow">
+            {points.length < 3 ? "👆 Click map points to draw farm" : "✅ Farm Shape Valid"}
+        </div>
+        <button 
+            onClick={handleReset}
+            className="bg-red-500 text-white px-3 py-1 rounded text-xs shadow hover:bg-red-600"
+        >
+            Reset Map
+        </button>
       </div>
     </div>
   );
