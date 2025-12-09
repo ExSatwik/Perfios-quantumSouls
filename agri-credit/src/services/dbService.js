@@ -1,73 +1,74 @@
 import { supabase } from '../supabaseClient';
 
-// --- FOR FARMERS ---
+console.log("🚀 DB SERVICE: NEW VERSION LOADED (Checking for Real Data...)");
 
-/**
- * Adds a farm to the database.
- * NOTE: In a real app, you would call your Python AI API here first
- * to get the 'ai_metrics' before saving.
- */
-export const addFarmToDB = async (farmDetails, userId) => {
-  // 1. Simulate AI Calculation (Replace this with Python API call later)
-  const simulatedAI = {
-    ndvi: (0.5 + Math.random() * 0.4).toFixed(2),
-    soilMoisture: (30 + Math.random() * 50).toFixed(0) + '%',
-    riskLevel: Math.random() > 0.7 ? 'High' : 'Low',
-    creditScore: Math.floor(600 + Math.random() * 250)
-  };
-
-  // 2. Insert into Supabase
-  const { data, error } = await supabase
-    .from('farms')
-    .insert([
-      {
-        owner_id: userId,
-        owner_name: farmDetails.ownerName,
-        location_name: farmDetails.location,
-        total_acres: farmDetails.size,
-        crop_type: farmDetails.crop,
-        ai_metrics: simulatedAI // Saving the JSON blob
-      }
-    ])
-    .select();
-
-  if (error) {
-    console.error("Error adding farm:", error);
-    throw error;
-  }
-  return data;
-};
-
-// --- FOR LENDERS ---
-
-/**
- * Fetches all farms for the Lender Dashboard
- */
 export const getAllFarms = async () => {
   const { data, error } = await supabase
     .from('farms')
     .select('*')
     .order('created_at', { ascending: false });
 
-  if (error) throw error;
+  if (error) {
+    console.error("Supabase Error:", error);
+    throw error;
+  }
   
-  // Transform DB data to match your UI components if necessary
-  return data.map(farm => ({
-    id: farm.id,
-    owner: farm.owner_name,
-    location: farm.location_name,
-    size: farm.total_acres,
-    crop: farm.crop_type,
-    // Unpacking the JSON metrics
-    metrics: {
-      ndvi: farm.ai_metrics.ndvi,
-      soilMoisture: farm.ai_metrics.soilMoisture,
-      lst: "30.5", // Default or stored in JSON
-    },
-    financials: {
-      riskLevel: farm.ai_metrics.riskLevel,
-      creditScore: farm.ai_metrics.creditScore,
-      suggestedLoan: "₹" + (farm.total_acres * 25000).toString()
-    }
-  }));
+  return data.map(farm => {
+    // 1. GRAB THE DATA
+    const rawData = farm.analysis_result || farm.ai_metrics || {};
+    
+    // 2. CHECK: Does the JSON have data?
+    const hasData = rawData.metrics && (rawData.metrics.ndvi !== undefined);
+    
+    // Debugging
+    if (hasData) {
+        console.log(`✅ FOUND REAL DATA for ${farm.farm_name}:`, rawData.financials);
+    } 
+
+    return {
+      id: farm.id,
+      name: farm.farm_name || "Unnamed Farm", 
+      location: farm.location_name || farm.farm_name || "Unknown Location", 
+      owner: farm.owner_name || "Unknown Owner",
+      
+      // SIZE
+      size: (hasData && rawData.metrics.area_ha) ? rawData.metrics.area_ha.toFixed(2) : (farm.total_acres || 0),
+      
+      crop: farm.crop_type || "N/A",
+      
+      // STATUS
+      status: hasData ? 'analyzed' : 'pending', 
+      
+      // 3. METRICS
+      metrics: {
+        ndvi: hasData ? rawData.metrics.ndvi.toFixed(2) : "0.00",
+        rainfall: hasData ? rawData.metrics.rainfall : "0",
+        soilMoisture: hasData ? "Optimized" : "Pending",
+        lst: "30.5" 
+      },
+      
+      // 4. FINANCIALS (This is where the fix is)
+      financials: {
+        // SAFE NAVIGATION (?.) prevents crashes if financials is missing
+        suggestedInterest: hasData ? `${rawData.financials?.rate_pct}%` : '---',
+        
+        // THE LOAN FIX: Read directly from loan_usd
+        suggestedLoan: hasData ? `₹${Math.round(rawData.financials?.loan_usd || 0).toLocaleString()}` : '---',
+        
+        riskLevel: hasData ? determineRisk(rawData.financials?.rate_pct) : 'Calculating...',
+        creditScore: hasData ? (850 - (rawData.financials?.rate_pct * 10)) : 0
+      },
+      
+      fertility: {
+          recommendation: hasData ? rawData.agronomy?.recommendation : "Waiting for Satellite..."
+      }
+    };
+  });
+};
+
+const determineRisk = (rate) => {
+    if (!rate) return 'Pending';
+    if (rate > 14) return 'High';
+    if (rate > 10.5) return 'Medium';
+    return 'Low';
 };
