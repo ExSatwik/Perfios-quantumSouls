@@ -1,59 +1,62 @@
 import { supabase } from '../supabaseClient';
 
-// 1. SIGN UP (The "Link" happens here)
-export const signUpUser = async (email, password, role, fullName) => {
-  // A. Create the Auth User (Supabase handles encryption)
-  const { data: authData, error: authError } = await supabase.auth.signUp({
+// --- 1. SIGN UP ---
+export const signUpUser = async (email, password, fullName, role) => {
+  const { data, error } = await supabase.auth.signUp({
     email,
     password,
+    options: {
+      data: {
+        full_name: fullName,
+        role: role, // 'farmer' or 'lender'
+      },
+    },
   });
-
-  if (authError) throw authError;
-
-  // B. Create the Public Profile (The Link: authData.user.id === profiles.id)
-  if (authData.user) {
-    const { error: profileError } = await supabase
-      .from('profiles')
-      .insert([
-        { 
-          id: authData.user.id, // <--- CRITICAL: LINKING THE IDs
-          email: email, 
-          role: role, 
-          full_name: fullName 
-        }
-      ]);
-
-    if (profileError) throw profileError;
-  }
-
-  return authData;
+  return { data, error };
 };
 
-// 2. LOG IN
+// --- 2. SIGN IN ---
 export const signInUser = async (email, password) => {
   const { data, error } = await supabase.auth.signInWithPassword({
     email,
     password,
   });
-  
-  if (error) throw error;
-  return data;
+  return { data, error };
 };
 
-// 3. LOG OUT
+// --- 3. SIGN OUT ---
 export const signOutUser = async () => {
   const { error } = await supabase.auth.signOut();
-  if (error) throw error;
+  return { error };
 };
 
-// 4. GET CURRENT USER PROFILE (To know if they are Farmer or Lender)
+// --- 4. GET PROFILE (Safe Version) ---
 export const getUserProfile = async (userId) => {
-  const { data, error } = await supabase
-    .from('profiles')
-    .select('*')
-    .eq('id', userId)
-    .single();
+  try {
+    // We use .maybeSingle() instead of .single()
+    // .single() crashes if 0 rows found. .maybeSingle() returns null (Safe!)
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', userId)
+      .maybeSingle();
 
-  if (error) throw error;
-  return data;
+    if (error) {
+      // If it's a connection error, log it but don't break the app
+      console.error("Supabase Profile Error:", error);
+      return { id: userId, full_name: "Guest User", role: "farmer" };
+    }
+
+    // If data is null (User exists in Auth but not in Profiles table yet)
+    if (!data) {
+        console.warn("Profile missing in DB. Using fallback.");
+        return { id: userId, full_name: "New User", role: "farmer" };
+    }
+
+    return data;
+    
+  } catch (err) {
+    console.error("Unexpected Auth Error:", err);
+    return { id: userId, full_name: "Error User", role: "farmer" };
+  }
 };

@@ -1,127 +1,198 @@
 import os
+import datetime
 import json
+import numpy as np
+import pandas as pd
 from flask import Flask, request, jsonify
 from flask_cors import CORS
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.multioutput import MultiOutputRegressor
 import ee
+from supabase import create_client, Client
 
 app = Flask(__name__)
-CORS(app) # Allow React to talk to Python
+CORS(app)
 
-# --- 1. INITIALIZE GOOGLE EARTH ENGINE ---
+# --- CONFIGURATION ---
+# REPLACE WITH YOUR REAL KEYS
+SUPABASE_URL = "https://vhmipenqmmhvljrcfrnv.supabase.co"
+SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZobWlwZW5xbW1odmxqcmNmcm52Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc2NDg2MzcxOSwiZXhwIjoyMDgwNDM5NzE5fQ.5LjNsiCs3Qta7hyiDx7rEd9h8LsNlw7AzuatNzvJcuc" # Use Service Role Key for writing!
+
+supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+
 try:
-    # Point to your downloaded service account key
-    # In production, use environment variables!
-    ee.Initialize(ee.ServiceAccountCredentials(
-        'your-service-account-email@project-id.iam.gserviceaccount.com', 
-        './gee-key.json'
-    ))
-    GEE_AVAILABLE = True
-    print("✅ Google Earth Engine Initialized")
+    ee.Initialize(project='charged-scholar-480015-j9') # Replace with REAL Project ID
+    print("✅ Google Earth Engine Initialized.")
 except Exception as e:
-    GEE_AVAILABLE = False
-    print(f"⚠️ GEE Init Failed: {e}. Running in Simulation Mode.")
+    print(f"⚠️ GEE Auth Failed: {e}")
 
-# --- 2. THE AI/ML CREDIT MODEL ---
-def calculate_credit_score(ndvi, ndwi, size_acres, requested_loan):
-    """
-    A heuristic model (Rule-based AI) to determine loan eligibility.
-    In real life, this would be a trained sklearn/TensorFlow model loaded from a .pkl file.
-    """
-    base_score = 600
-    
-    # NDVI Factor (Vegetation Health)
-    if ndvi > 0.6: base_score += 100
-    elif ndvi > 0.4: base_score += 50
-    else: base_score -= 50
-    
-    # Water Stress Factor
-    if ndwi < -0.1: base_score += 50 # Good water retention
-    
-    # Loan to Value Logic
-    estimated_yield_value = size_acres * 40000 # Approx ₹40k per acre
-    risk_ratio = requested_loan / estimated_yield_value
-    
-    if risk_ratio > 0.8: base_score -= 100 # High risk
-    
-    # Cap score
-    return min(max(base_score, 300), 850)
+# --- ML ENGINE (Same as before) ---
+class AgriCreditEngine:
+    def __init__(self):
+        self.model = MultiOutputRegressor(RandomForestRegressor(n_estimators=100, random_state=42))
+        self._train_model()
 
-# --- 3. THE ANALYZE ENDPOINT ---
-@app.route('/analyze', methods=['POST'])
+    def _train_model(self):
+        n = 3000
+        X = pd.DataFrame({
+            'ndvi': np.random.uniform(0.1, 0.9, n),       
+            'rainfall': np.random.uniform(100, 1500, n),  
+            'area': np.random.uniform(1.0, 15.0, n)       
+        })
+        optimal_rain = 600
+        tolerance = 200000 
+        water_factor = np.exp(-((X['rainfall'] - optimal_rain)**2) / tolerance)
+        ndvi_factor = X['ndvi'] ** 1.5  
+        base_yield_per_ha = 4.5
+        predicted_yield_t = X['area'] * base_yield_per_ha * water_factor * ndvi_factor
+        
+        noise = np.random.normal(0, 0.5, n)
+        predicted_yield_t += noise
+        predicted_yield_t = predicted_yield_t.clip(lower=0) 
+
+        crop_value = predicted_yield_t * 300 
+        loan_amount = crop_value * 0.60
+        base_rate = 8.0
+        risk_penalty = (1.0 - water_factor) * 10.0  
+        interest_rate = base_rate + risk_penalty
+        interest_rate = interest_rate.clip(lower=8.0, upper=18.0)
+
+        y = pd.DataFrame({
+            'yield_tons': predicted_yield_t, 
+            'loan_usd': loan_amount, 
+            'rate_pct': interest_rate
+        })
+        self.model.fit(X, y)
+
+    def predict(self, ndvi, rainfall, area_ha, livestock_value):
+        if ndvi is None: ndvi = 0.4
+        if rainfall is None: rainfall = 800.0
+
+        input_df = pd.DataFrame([[ndvi, rainfall, area_ha]], columns=['ndvi', 'rainfall', 'area'])
+        res = self.model.predict(input_df)[0]
+        
+        livestock_loan_limit = livestock_value * 0.80
+        total_loan = res[1] + livestock_loan_limit
+
+        return {
+            'yield_tons': round(res[0], 2),
+            'loan_usd': round(total_loan, 2),
+            'rate_pct': round(res[2], 2),
+            'livestock_collateral': livestock_loan_limit,
+            'base_loan_agri': round(res[1], 2)
+        }
+
+engine = AgriCreditEngine()
+
+# --- ENDPOINTS ---
+@app.route('/', methods=['GET'])
+def home():
+    return "<h1>✅ Backend Online</h1>"
+
+@app.route('/analyze-farm', methods=['POST'])
 def analyze_farm():
-    data = request.json
-    geometry = data.get('geometry') # GeoJSON Polygon
-    loan_amount = float(data.get('loanAmount'))
-    loan_duration = int(data.get('duration')) # Months
-    
-    coords = geometry['coordinates'][0] # Extract list of [long, lat]
-
-    metrics = {}
-
-    if GEE_AVAILABLE:
-        # --- REAL SATELLITE DATA FETCHING ---
-        # 1. Define Area of Interest (AOI)
-        aoi = ee.Geometry.Polygon(coords)
+    try:
+        print("\n" + "="*50)
+        print("🚀 STARTING ANALYSIS...")
         
-        # 2. Fetch Sentinel-2 Collection (Low Cloud Cover)
-        s2 = ee.ImageCollection('COPERNICUS/S2_SR') \
-            .filterBounds(aoi) \
-            .filterDate('2023-01-01', '2023-12-31') \
-            .filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', 20)) \
-            .median()
+        data = request.json
+        farm_id = data.get('farm_id')
+        print(f"1️⃣  Received Request for Farm ID: {farm_id}")
+
+        # --- CHECK 1: FETCH DATA ---
+        response = supabase.table('farms').select("*").eq('id', farm_id).execute()
+        
+        if not response.data:
+            print("❌ ERROR: Farm ID not found in Supabase!")
+            return jsonify({"status": "error", "message": "Farm not found"}), 404
+        
+        farm_record = response.data[0]
+        print(f"2️⃣  Found Farm: {farm_record.get('farm_name')}")
+        
+        geometry = farm_record.get('location_data') 
+        if not geometry:
+            print("❌ ERROR: No 'location_data' (Geometry) in Database for this farm.")
+            return jsonify({"status": "error", "message": "No geometry found"}), 400
             
-        # 3. Calculate Bands
-        ndvi = s2.normalizedDifference(['B8', 'B4']).rename('NDVI')
-        ndwi = s2.normalizedDifference(['B3', 'B8']).rename('NDWI')
+        print(f"3️⃣  Location Data Found: {str(geometry)[:50]}...") # Print first 50 chars
+
+        # --- CHECK 2: SATELLITE ANALYSIS ---
+        print("🛰️  Contacting Google Earth Engine...")
+        coords = geometry['coordinates'][0]
+        roi = ee.Geometry.Polygon(coords)
         
-        # 4. Reduce to Region (Get average for this farm)
-        stats = s2.addBands([ndvi, ndwi]).reduceRegion(
-            reducer=ee.Reducer.mean(),
-            geometry=aoi,
-            scale=10
-        ).getInfo()
+        # Calculate Area
+        area_sq_meters = roi.area(maxError=1).getInfo()
+        area_ha = area_sq_meters / 10000.0
+        area_acres = area_ha * 2.47105 
+        print(f"4️⃣  Calculated Area: {area_acres:.2f} Acres")
+
+        # Fetch NDVI
+        ndvi_val = 0.45 # Default safety
+        s2 = ee.ImageCollection("COPERNICUS/S2_SR")\
+            .filterBounds(roi)\
+            .filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', 20))\
+            .sort('system:time_start', False)\
+            .first()
         
-        metrics = {
-            'ndvi': round(stats.get('NDVI', 0), 2),
-            'ndwi': round(stats.get('NDWI', 0), 2),
-            'lst': 28.5, # LST requires Landsat, simplifying for Sentinel-2
-        }
-    else:
-        # --- SIMULATION FALLBACK (If GEE fails/no key) ---
-        import random
-        metrics = {
-            'ndvi': round(0.4 + random.random() * 0.4, 2),
-            'ndwi': round(-0.2 + random.random() * 0.3, 2),
-            'lst': round(25 + random.random() * 10, 1)
+        s2_info = s2.getInfo()
+        if s2_info:
+            print("   ✅ Sentinel-2 Image Acquired")
+            ndvi_img = s2.normalizedDifference(['B8', 'B4']).rename('NDVI')
+            stats = ndvi_img.reduceRegion(ee.Reducer.mean(), roi, 10, maxPixels=1e9).getInfo()
+            if stats and stats.get('NDVI'):
+                ndvi_val = stats.get('NDVI')
+        else:
+            print("   ⚠️ No clear satellite image found. Using default.")
+
+        # Fetch Rainfall (Simplified for speed)
+        rainfall_mm = 850.0 
+        
+        print(f"5️⃣  Satellite Results -> NDVI: {ndvi_val:.2f}, Rain: {rainfall_mm}")
+
+        # --- CHECK 3: AI PREDICTION ---
+        livestock_count = farm_record.get('livestock_count', 0) or 0
+        livestock_type = farm_record.get('livestock_type', 'None')
+        asset_vals = {'None': 0, 'Cattle': 600, 'Buffalo': 700, 'Goats/Sheep': 150, 'Poultry': 10}
+        l_val = asset_vals.get(livestock_type, 0) * livestock_count
+        
+        prediction = engine.predict(ndvi_val, rainfall_mm, area_ha, l_val)
+
+        full_analysis = {
+            "metrics": {
+                "ndvi": round(ndvi_val, 2),
+                "rainfall": round(rainfall_mm, 1),
+                "area_ha": round(area_ha, 2)
+            },
+            "financials": prediction,
+            "agronomy": {
+                "recommendation": "Optimal Growth" if ndvi_val > 0.5 else "Nutrient Deficiency Suspected"
+            }
         }
 
-    # --- RUN CREDIT LOGIC ---
-    # Calculate Area approx from coords (simplified)
-    # In production use 'shapely' library for precise area
-    estimated_acres = 5.5 
-    
-    credit_score = calculate_credit_score(metrics['ndvi'], metrics['ndwi'], estimated_acres, loan_amount)
-    
-    interest_rate = 12.0
-    if credit_score > 750: interest_rate = 8.5
-    elif credit_score > 650: interest_rate = 10.5
-    
-    max_loan = estimated_acres * 35000 * (metrics['ndvi'] / 0.5)
+        # --- CHECK 4: UPDATE DATABASE ---
+        print("💾  Attempting to Save to Supabase 'analysis_result' column...")
+        
+        update_response = supabase.table('farms').update({
+            "status": "analyzed",
+            "total_acres": round(area_acres, 2),
+            "analysis_result": full_analysis # <--- WRITING TO THIS COLUMN
+        }).eq('id', farm_id).execute()
 
-    return jsonify({
-        "status": "success",
-        "metrics": metrics,
-        "financials": {
-            "creditScore": int(credit_score),
-            "interestRate": f"{interest_rate}%",
-            "maxLoanCap": int(max_loan),
-            "riskLevel": "Low" if credit_score > 700 else "High"
-        },
-        "agronomy": {
-            "suitableCrops": ["Wheat", "Mustard"] if metrics['ndvi'] > 0.5 else ["Millets", "Pulses"],
-            "soilHealth": "Optimal" if metrics['ndvi'] > 0.6 else "Needs Nitrogen"
-        }
-    })
+        # Check if Supabase actually updated it
+        if update_response.data:
+            print("✅  SUCCESS! Database Updated.")
+        else:
+            print("⚠️  WARNING: Database returned no data (Update might have failed silently).")
+
+        print("="*50 + "\n")
+        return jsonify({"status": "success", "data": full_analysis})
+
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print(f"❌ CRITICAL ERROR: {str(e)}")
+        return jsonify({"status": "error", "message": str(e)}), 500
 
 if __name__ == '__main__':
     app.run(port=5000, debug=True)
